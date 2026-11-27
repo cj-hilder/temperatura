@@ -169,6 +169,22 @@ export default function App() {
     <>
       {activeScreen}
 
+      {engine.audioPaused && (
+        // Android stopped the alarm audio and didn't let it restart in the
+        // background. A tap gives resume() the user gesture it needs. If even
+        // that fails, the banner stays, and relaunching makes a new context.
+        <button
+          onClick={engine.restoreAudio}
+          style={{
+            ...t.dangerButton,
+            position: "fixed", left: 16, right: 16, bottom: 16, zIndex: 50,
+            width: "auto", padding: "12px 16px",
+          }}
+        >
+          Alarm sound is paused. Tap to restore it.
+        </button>
+      )}
+
       {menuOpen && (
         <HamburgerMenu
           engine={engine}

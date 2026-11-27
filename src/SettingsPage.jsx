@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { decodeSound, isSoundTooLong, MAX_SOUND_SECONDS, playAlarm, stopAlarm } from "./lib/alarmPlayer.js";
+import { decodeSound, ensureRunning, isSoundTooLong, MAX_SOUND_SECONDS, playAlarm, stopAlarm } from "./lib/alarmPlayer.js";
 import { formatDuration } from "./lib/format.js";
 import TimeInput from "./TimeInput.jsx";
 import DriveSection from "./DriveSection.jsx";
@@ -161,6 +161,9 @@ function ThemeCard({ engine, theme, expanded, onToggle, onSaved, onDeleted }) {
     setPickError(null);
     const ctx = engine.getAudioContext();
     if (!ctx) return setPickError("Audio isn't ready yet — try again in a moment.");
+    // This tap is a user gesture, so resume() is allowed here even if
+    // Android stopped the context in the background.
+    await ensureRunning(ctx);
     let buffer = null;
     if (!isDefault) {
       const arrayBuffer = pickedSound ? pickedSound.arrayBuffer : await app.store.getSound(theme.id);

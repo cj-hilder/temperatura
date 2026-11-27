@@ -49,6 +49,42 @@ export async function decodeSound(audioCtx, arrayBuffer) {
   }
 }
 
+// How long ensureRunning waits on resume() before giving up for now.
+const RESUME_TIMEOUT_MS = 1000;
+
+/**
+ * Brings the keep-alive context back to "running" if Android has knocked it
+ * out of that state, and reports whether it got there.
+ *
+ * The context is created once, at Start, and every voice plays through it.
+ * On Android it can later leave "running" with no action of ours: another
+ * app taking audio focus (a call, the Assistant, a video), or the output
+ * route changing (Bluetooth headphones coming or going), leaves it
+ * "suspended" (or "interrupted", in browsers that report that). Sources
+ * scheduled into a stopped context fail silently. Nothing throws, and
+ * currentTime just stops advancing. Without this, alarms and previews stay
+ * mute until the app is relaunched and a new context is made.
+ *
+ * resume() is raced against a timeout because, in an interrupted state, the
+ * promise may not settle until the interruption ends. An alarm caller must
+ * not wait on it. Voices scheduled into a stopped context still start once
+ * it resumes, so playing anyway after a false result is correct.
+ *
+ * Returns false for a closed context: that can't be revived, and the caller
+ * has to make a new one.
+ */
+export async function ensureRunning(audioCtx, { timeoutMs = RESUME_TIMEOUT_MS, setTimer = setTimeout } = {}) {
+  if (!audioCtx || audioCtx.state === "closed") return false;
+  if (audioCtx.state === "running") return true;
+  try {
+    await Promise.race([
+      audioCtx.resume(),
+      new Promise((resolve) => setTimer(resolve, timeoutMs)),
+    ]);
+  } catch { /* refused (no gesture/focus); the state check below reports it */ }
+  return audioCtx.state === "running";
+}
+
 const activeVoices = new Map(); // alarmId -> { stop() }
 
 /**

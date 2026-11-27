@@ -5,7 +5,7 @@ import { useKeepAlive } from "./lib/useKeepAlive.js";
 import { createProbeManager } from "./lib/probes/manager.js";
 import { freeProbeIds } from "./lib/assignment.js";
 import { recordTick } from "./lib/graphHistory.js";
-import { playAlarm, stopAlarm, decodeSound, resolvePlaybackParams } from "./lib/alarmPlayer.js";
+import { playAlarm, stopAlarm, decodeSound, resolvePlaybackParams, ensureRunning } from "./lib/alarmPlayer.js";
 import { createNotifyRouter } from "./lib/notify.js";
 import { buildStepAlarmDefs, durationAlarmId } from "./lib/recipe.js";
 import { earliestOutstandingAcrossInstances, themeIdForAlarmId, DATA_LOSS_ALARM_ID } from "./lib/alarms.js";
@@ -208,6 +208,10 @@ export function useAppEngine() {
     const buffer = soundBuf ? await decodeSound(ctx, soundBuf) : null;
     if (soundBuf && !buffer) console.error(`theme "${theme.id}" sound failed to decode — falling back to the built-in tone`);
     const { rampSeconds, repeatIntervalSeconds } = resolvePlaybackParams(theme);
+    // Last chance to revive a context Android stopped since Start. If it's
+    // refused, play anyway: the voice is queued and starts on resume, and
+    // the audio-paused banner is what gets the user to resume it.
+    await ensureRunning(ctx);
     playAlarm(ctx, tag, { buffer, rampSeconds, repeatIntervalSeconds });
     soundingTagsRef.current.add(tag);
   }
@@ -640,6 +644,11 @@ export function useAppEngine() {
     // For SettingsPage's pick-time decode/duration check — must reuse this
     // exact context, not a fresh one, per useKeepAlive.js's own rationale.
     getAudioContext: () => keepAliveRef.current.audioRef.current?.ctx,
+    // Set when Android has stopped the keep-alive context and it hasn't come
+    // back by itself. restoreAudio must be called from a tap, because a user
+    // gesture is what lets resume() succeed when it was refused in the background.
+    audioPaused: keepAliveStarted && keepAlive.audioState != null && keepAlive.audioState !== "running",
+    restoreAudio: () => keepAliveRef.current.recover(),
     graphFor: (instanceId) => graphsRef.current.get(instanceId) ?? null,
   };
 }

@@ -1,4 +1,5 @@
-import { useRef, useEffect } from "react";
+import { useRef, useEffect, useState } from "react";
+import { ensureRunning } from "./alarmPlayer.js";
 
 /**
  * Background keep-alive for BLE data and alarms with the screen locked.
@@ -37,6 +38,9 @@ export function useKeepAlive() {
   const wantWakeRef = useRef(false); // intent: should we be holding a lock?
   const audioRef = useRef(null);
   const activeRef = useRef(false);   // keep-alive running (for visibility handler)
+  // Mirrors the context's state so the UI can say when sound is paused.
+  // Nothing else shows that: a stopped context doesn't throw, it just plays nothing.
+  const [audioState, setAudioState] = useState(null);
 
   const acquireWake = async () => {
     wantWakeRef.current = true;
@@ -72,6 +76,17 @@ export function useKeepAlive() {
           const ctx = new AC();
           a = { ctx, osc: null, gain: null };
           audioRef.current = a;
+          // Android can stop this context after Start (another app taking
+          // audio focus, an output-route change). Try to recover straight
+          // away rather than waiting for the next alarm. Without a user
+          // gesture this can be refused; the UI banner (from audioState)
+          // covers that, and a tap on it resumes inside a gesture.
+          ctx.addEventListener?.("statechange", () => {
+            setAudioState(ctx.state);
+            if (activeRef.current && audioRef.current?.ctx === ctx && ctx.state !== "running" && ctx.state !== "closed") {
+              recover();
+            }
+          });
         }
         if (a.ctx.state === "suspended") { try { await a.ctx.resume(); } catch {} }
         if (!a.osc) {
@@ -86,6 +101,7 @@ export function useKeepAlive() {
           a.osc = osc; a.gain = gain;
         }
       }
+      setAudioState(audioRef.current?.ctx?.state ?? null);
     } catch { /* audio keep-alive unavailable; wake lock still helps */ }
     // MediaSession: register as an active player so Android keeps us alive.
     try {
@@ -100,6 +116,21 @@ export function useKeepAlive() {
     } catch { /* mediaSession unavailable; harmless */ }
   };
 
+  // Resumes the existing context. It does not make a new one: running
+  // voices and decoded buffers belong to this context. Also sets the media
+  // session back to "playing", because losing audio focus can make Chrome
+  // pause the session too, and that session is what exempts us from
+  // background suspension.
+  const recover = async () => {
+    const ctx = audioRef.current?.ctx;
+    const ok = await ensureRunning(ctx);
+    setAudioState(ctx?.state ?? null);
+    if (ok) {
+      try { if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing"; } catch {}
+    }
+    return ok;
+  };
+
   const stop = () => {
     activeRef.current = false;
     releaseWake();
@@ -107,6 +138,7 @@ export function useKeepAlive() {
     try { audioRef.current?.gain?.disconnect(); } catch {}
     try { audioRef.current?.ctx?.close(); } catch {}
     audioRef.current = null;
+    setAudioState(null);
     try {
       if ("mediaSession" in navigator) {
         navigator.mediaSession.playbackState = "none";
@@ -121,7 +153,12 @@ export function useKeepAlive() {
   // hide). Only while the keep-alive is active.
   useEffect(() => {
     const onVis = () => {
-      if (document.visibilityState === "visible" && activeRef.current && wantWakeRef.current) acquireWake();
+      if (document.visibilityState !== "visible" || !activeRef.current) return;
+      if (wantWakeRef.current) acquireWake();
+      // Coming back to the foreground is the likeliest moment for resume()
+      // to succeed after an audio-focus loss, so try again even if
+      // statechange's own attempt was refused.
+      recover();
     };
     document.addEventListener("visibilitychange", onVis);
     return () => document.removeEventListener("visibilitychange", onVis);
@@ -134,5 +171,5 @@ export function useKeepAlive() {
   // second one — per spec, this context is the only audio path proven to
   // survive backgrounding — and the platform spike needs to read back whether
   // the wake lock actually held, to show real status rather than guessing.
-  return { start, stop, audioRef, wakeRef };
+  return { start, stop, recover, audioState, audioRef, wakeRef };
 }
